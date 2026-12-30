@@ -108,7 +108,7 @@ func status(of pr: PullRequest, in all: [PullRequest]) -> Status {
         problems.append(Reason(id: "conflict", kind: .problem, text: "Merge conflict with \(pr.base)", url: pr.url))
     }
     for check in pr.failures {
-        problems.append(Reason(id: check.id, kind: .problem, text: "\(check.name) failed", url: check.url, check: check))
+        problems.append(Reason(id: check.id, kind: .problem, text: "\(check.shortName) failed", url: check.url, check: check))
     }
     if pr.failures.isEmpty && pr.checksFailedOverall {
         problems.append(Reason(id: "checks", kind: .problem, text: "A check failed", url: pr.url.appendingPathComponent("checks")))
@@ -191,7 +191,7 @@ func changes(from old: PullRequest?, to new: PullRequest, oldAll: [PullRequest],
     let known = Set((old?.failures ?? []).map(\.id))
     let fresh = new.failures.filter { !known.contains($0.id) }
     if let first = fresh.first {
-        let title = fresh.count == 1 ? "\(first.name) failed" : "\(fresh.count) checks failed"
+        let title = fresh.count == 1 ? "\(first.shortName) failed" : "\(fresh.count) checks failed"
         add("checks", title, url: first.url, check: first)
     }
     if new.reviewDecision == "CHANGES_REQUESTED" && old?.reviewDecision != "CHANGES_REQUESTED" {
@@ -236,14 +236,30 @@ func usefulFailureLines(_ messages: [String]) -> [String] {
     }
 }
 
-// Scanners print boxed tables, which wrap into nonsense at this width. Rows with
-// one filled cell only continue the row above.
-func flattenTableRow(_ line: String) -> String? {
-    guard line.contains(where: { "│├└┌".contains($0) }) else { return line }
-    let cells = line.split(whereSeparator: { "│├┤┼".contains($0) })
-        .map { $0.trimmingCharacters(in: .whitespaces) }
-        .filter { cell in !cell.isEmpty && !cell.allSatisfy { "─┌┐└┘┬┴".contains($0) } }
-    return cells.count > 1 ? cells.joined(separator: " · ") : nil
+func vulnerabilityLines(_ lines: [String]) -> [String] {
+    var order: [String] = []
+    var found: [String: (count: Int, fix: String)] = [:]
+    var current: String?
+    for line in lines where line.contains("│") {
+        let cells = line.split(separator: "│", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.dropFirst()
+        guard let id = cells.firstIndex(where: { $0.hasPrefix("CVE-") || $0.hasPrefix("GHSA-") }), id > cells.startIndex else { continue }
+        let package = cells[id - 1]
+        if !package.isEmpty, cells.endIndex > id + 4 {
+            let key = "\(package) \(cells[id + 3])"
+            if found[key] == nil {
+                order.append(key)
+                found[key] = (0, cells[id + 4])
+            }
+            current = key
+        }
+        if let current { found[current]?.count += 1 }
+    }
+    return order.map { key in
+        let (count, fix) = found[key]!
+        let noun = count == 1 ? "vulnerability" : "vulnerabilities"
+        return "\(key): \(count) \(noun)" + (fix.isEmpty ? "" : ", fixed in \(fix)")
+    }
 }
 
 func failureLines(fromLog log: String) -> [String] {
@@ -253,6 +269,31 @@ func failureLines(fromLog log: String) -> [String] {
     guard let end = lines.firstIndex(where: { $0.hasPrefix("##[error]") }) else {
         return usefulFailureLines(lines.filter { $0.contains("[ERROR]") })
     }
-    let before = lines[..<end].filter { !$0.hasPrefix("##[") }.compactMap(flattenTableRow)
-    return usefulFailureLines(Array(before.suffix(8)))
+    let vulnerabilities = vulnerabilityLines(Array(lines[..<end]))
+    if !vulnerabilities.isEmpty { return vulnerabilities }
+    return usefulFailureLines(Array(lines[..<end].filter { !$0.hasPrefix("##[") }.suffix(8)))
+}
+
+struct RepoGroup: Identifiable {
+    var id: String
+    var stacks: [[PullRequest]]
+}
+
+// Each stack is listed top first, so its last PR is the one to merge first.
+func grouped(_ visible: [PullRequest], in all: [PullRequest]) -> [RepoGroup] {
+    Dictionary(grouping: visible, by: \.repo).sorted { $0.key < $1.key }.map { repo, items in
+        var placed = Set<String>()
+        let roots = items.filter { parent(of: $0, in: all) == nil }.sorted { $0.number > $1.number }
+        var stacks: [[PullRequest]] = []
+        for pr in roots + items where !placed.contains(pr.id) {
+            let chain = stack(containing: pr, in: all).filter { !placed.contains($0.id) }
+            placed.formUnion(chain.map(\.id))
+            stacks.append(chain.reversed())
+        }
+        func rank(_ stack: [PullRequest]) -> Int {
+            stack.compactMap { Category.allCases.firstIndex(of: status(of: $0, in: all).category) }.min() ?? 0
+        }
+        return RepoGroup(id: repo, stacks: stacks.enumerated()
+            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element))
+    }
 }

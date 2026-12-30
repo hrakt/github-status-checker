@@ -47,12 +47,24 @@ expect(usefulFailureLines(["[xUnit.net 00:00:13.46]     A.B [FAIL]", "Process co
        "failure lines drop the noise")
 
 let table = """
-2026-12-23T22:33:28.6650343Z ├──────┼──────┤
-2026-12-23T22:33:28.6650343Z │ domutils │ CVE-1 │ HIGH │ needs 4.1.0 │
-2026-12-23T22:33:28.6650343Z │          │       │      │ more words  │
-2026-12-23T22:33:28.6650343Z ##[error]Process completed with exit code 1.
+2026-12-23T22:33:28.6Z │ Library  │ Vulnerability │ Severity │ Status │ Installed │ Fixed │ Title │
+2026-12-23T22:33:28.6Z ├──────────┼───────────────┼──────────┼────────┼───────────┼───────┼───────┤
+2026-12-23T22:33:28.6Z │ examplelib │ CVE-1         │ HIGH     │ fixed  │ 3.2.2     │ 4.1.0 │ words │
+2026-12-23T22:33:28.6Z │          │               │          │        │           │       │ more  │
+2026-12-23T22:33:28.6Z │          │ CVE-2         │          │        │           │       │ words │
+2026-12-23T22:33:28.6Z ##[error]Process completed with exit code 1.
 """
-expect(failureLines(fromLog: table) == ["domutils · CVE-1 · HIGH · needs 4.1.0"], "a scanner table reads as plain lines")
+let scan = failureLines(fromLog: table)
+expect(scan == ["examplelib 3.2.2: 2 vulnerabilities, fixed in 4.1.0"], "a scanner table names the package and its fix")
+expect(check(1, "security / 🛡️ Trivy (mobile)", .failed).fix(scan) == "Update examplelib", "a scan says what to update")
+expect(check(1, "Lint", .failed).fix(["Errors found in PYTHON_PYLINT"]) == "Fix Pylint errors", "lint names the linter")
+expect(check(1, "security / 🛡️ Trivy (mobile)", .failed).fix([]) == "Fix Trivy (mobile)", "an unknown failure falls back to its name")
+var both = make(conflict: .conflicting, checks: [check(1, "api", .failed)])
+expect(describeNextStep(for: both, in: [both], details: ["1": ["A.B [FAIL]"]]) == "Resolve a conflict, then fix a test", "two steps read as a sentence")
+both.title = "feat(web): add dark mode #ABC-123"
+expect(both.shortTitle == "Add dark mode" && both.ticket == "ABC-123", "titles lose the prefix and ticket")
+expect(grouped([bottom, top, make(3, head: "c")], in: [bottom, top, make(3, head: "c")]).flatMap { $0.stacks }.contains { $0.map(\.number) == [2, 1] },
+       "a stack is one group, top first")
 expect(failureLines(fromLog: "2026-12-15T22:34:56.2Z 2026-12-15 22:34:56 [ERROR]   Lint errors") == ["Lint errors"],
        "a log with only [ERROR] lines still gives a reason")
 
