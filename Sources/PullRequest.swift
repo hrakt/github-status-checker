@@ -39,6 +39,7 @@ struct PullRequest: Codable, Equatable, Identifiable {
     var checks: [Check]
     var checksFailedOverall: Bool
     var claude: ClaudeReview?
+    var account: String?
 
     var isStacked: Bool { base != defaultBranch }
     var isRunning: Bool { checks.contains { $0.state == .running } }

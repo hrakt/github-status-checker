@@ -2,13 +2,14 @@ import Foundation
 
 struct ShellResult { var code: Int32; var output: String; var error: String }
 
-func run(_ executable: String, _ arguments: [String]) async throws -> ShellResult {
+func run(_ executable: String, _ arguments: [String], environment: [String: String] = [:]) async throws -> ShellResult {
     try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global().async {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
             process.environment = ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0"]) { $1 }
+                .merging(environment) { $1 }
             process.standardInput = FileHandle.nullDevice
             let output = Pipe(), error = Pipe()
             process.standardOutput = output

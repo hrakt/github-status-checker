@@ -26,6 +26,7 @@ final class Store {
     @ObservationIgnored private var saved: [PullRequest]?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var activity: NSObjectProtocol?
+    @ObservationIgnored private var lastTrial: Task<Void, Never>?
     @ObservationIgnored private var retryAfter: Date?
     @ObservationIgnored private let savedURL = supportDirectory.appendingPathComponent("last-seen.json")
 
@@ -81,9 +82,9 @@ final class Store {
             // Unstructured, so restarting the timer cannot cancel a request half way.
             let answer = try await Task { [gitHub] in try await gitHub.openPullRequests() }.value
             retryAfter = nil
-            errorMessage = nil
+            errorMessage = answer.failures.sorted { $0.key < $1.key }.first.map { "\($0.key): \($0.value.localizedDescription)" }
             lastUpdated = Date()
-            pullRequests = answer.pullRequests
+            pullRequests = answer.pullRequests + pullRequests.filter { answer.failures[$0.account ?? ""] != nil }
             trialMerges = trialMerges.filter { key, _ in answer.pullRequests.contains { key.hasPrefix(trialPrefix($0)) } }
             updateBadge()
             await loadDetails()
@@ -98,7 +99,7 @@ final class Store {
         var next: [String: [String]] = [:]
         for pr in visible {
             for check in pr.failures.prefix(5) {
-                next[check.id] = await gitHub.failureDetail(repo: pr.repo, check: check)
+                next[check.id] = await gitHub.failureDetail(repo: pr.repo, account: pr.account ?? "", check: check)
             }
         }
         details = next
@@ -136,6 +137,15 @@ final class Store {
         let key = trialPrefix(pr) + base
         guard trialMerges[key] != .checking else { return }
         trialMerges[key] = .checking
-        Task { trialMerges[key] = await conflictFinder.merge(repo: pr.repo, number: pr.number, into: base) }
+        let previous = lastTrial
+        lastTrial = Task {
+            await previous?.value
+            do {
+                let token = try await gitHub.token(for: pr.account ?? "")
+                trialMerges[key] = await conflictFinder.merge(repo: pr.repo, number: pr.number, into: base, token: token)
+            } catch {
+                trialMerges[key] = .failed(error.localizedDescription)
+            }
+        }
     }
 }

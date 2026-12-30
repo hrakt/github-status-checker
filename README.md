@@ -2,7 +2,7 @@
 
 A Mac app that watches your open GitHub pull requests and tells you when one needs you: a merge conflict, a failed check, requested changes, a Claude review with findings, or a PR that is ready to merge.
 
-It finds your open PRs in every repository your GitHub account can see. Hide the ones you do not want in Settings.
+It finds your open PRs in every repository your GitHub account can see. Hide the ones you do not want in Settings. If `gh` is signed in to more than one account, it watches all of them.
 
 ## Run it
 

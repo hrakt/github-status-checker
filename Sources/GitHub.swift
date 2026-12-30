@@ -32,10 +32,33 @@ actor GitHub {
         configuration.timeoutIntervalForRequest = 30
         return URLSession(configuration: configuration, delegate: RedirectGuard(), delegateQueue: nil)
     }()
-    private var token: String?
+    private var tokens: [String: String] = [:]
     private var details: [Int: [String]] = [:]
 
-    func openPullRequests() async throws -> (pullRequests: [PullRequest], complete: Bool) {
+    struct Answer {
+        var pullRequests: [PullRequest] = []
+        var complete = true
+        var failures: [String: Error] = [:]
+    }
+
+    func openPullRequests() async throws -> Answer {
+        var answer = Answer()
+        let accounts = try await accounts()
+        for account in accounts {
+            do {
+                let (found, complete) = try await openPullRequests(of: account)
+                answer.pullRequests += found
+                if !complete { answer.complete = false }
+            } catch {
+                answer.failures[account] = error
+                answer.complete = false
+            }
+        }
+        if answer.failures.count == accounts.count, let error = answer.failures.values.first { throw error }
+        return answer
+    }
+
+    private func openPullRequests(of account: String) async throws -> ([PullRequest], complete: Bool) {
         var result: [PullRequest] = []
         var complete = true
         var cursor: String?
@@ -43,38 +66,56 @@ actor GitHub {
             let body = try JSONSerialization.data(withJSONObject: [
                 "query": pullRequestQuery, "variables": ["cursor": cursor as Any? ?? NSNull()],
             ])
-            let response = try GraphQLResponse.decode(try await request("graphql", body: body))
+            let response = try GraphQLResponse.decode(try await request("graphql", account: account, body: body))
             guard let search = response.data?.search else {
                 throw GitHubError.failed(response.errors?.first?.message ?? "GitHub sent an empty answer.")
             }
             if response.errors?.isEmpty == false { complete = false }
-            result += search.nodes.compactMap { $0.map { PullRequest($0) } }
+            result += search.nodes.compactMap { node in
+                node.map {
+                    var pr = PullRequest($0)
+                    pr.account = account
+                    return pr
+                }
+            }
             cursor = search.pageInfo.hasNextPage ? search.pageInfo.endCursor : nil
         } while cursor != nil
         return (result, complete)
     }
 
-    func failureDetail(repo: String, check: Check) async -> [String] {
+    private func accounts() async throws -> [String] {
+        struct Status: Decodable {
+            struct Account: Decodable { var login: String }
+            var hosts: [String: [Account]]
+        }
+        guard let ghPath else { throw GitHubError.ghMissing }
+        let result = try await run(ghPath, ["auth", "status", "--json", "hosts"])
+        guard let status = try? JSONDecoder().decode(Status.self, from: Data(result.output.utf8)),
+              let accounts = status.hosts["github.com"], !accounts.isEmpty else { throw GitHubError.notLoggedIn }
+        return accounts.map(\.login)
+    }
+
+    func failureDetail(repo: String, account: String, check: Check) async -> [String] {
         guard let id = check.runID else { return [] }
         if let known = details[id] { return known }
         struct Annotation: Decodable { var annotation_level: String?; var message: String? }
 
-        guard let data = try? await request("repos/\(repo)/check-runs/\(id)/annotations?per_page=100"),
+        guard let data = try? await request("repos/\(repo)/check-runs/\(id)/annotations?per_page=100", account: account),
               let annotations = try? JSONDecoder().decode([Annotation].self, from: data) else { return [] }
         var lines = usefulFailureLines(annotations.filter { $0.annotation_level == "failure" }.compactMap(\.message))
         if lines.isEmpty, check.url?.path.contains("/actions/runs/") == true {
-            guard let log = try? await request("repos/\(repo)/actions/jobs/\(id)/logs") else { return [] }
+            guard let log = try? await request("repos/\(repo)/actions/jobs/\(id)/logs", account: account) else { return [] }
             lines = failureLines(fromLog: String(decoding: log, as: UTF8.self))
         }
         details[id] = lines
         return lines
     }
 
-    private func request(_ path: String, body: Data? = nil, retry: Bool = true) async throws -> Data {
+    private func request(_ path: String, account: String, body: Data? = nil, retry: Bool = true) async throws -> Data {
         var request = URLRequest(url: URL(string: "https://api.github.com/\(path)")!)
         request.httpMethod = body == nil ? "GET" : "POST"
         request.httpBody = body
-        request.setValue("Bearer \(try await currentToken())", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(try await token(for: account))", forHTTPHeaderField: "Authorization")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("pr-status", forHTTPHeaderField: "User-Agent")
 
@@ -84,8 +125,8 @@ actor GitHub {
         case 200..<300:
             return data
         case 401:
-            token = nil
-            if retry { return try await self.request(path, body: body, retry: false) }
+            tokens[account] = nil
+            if retry { return try await self.request(path, account: account, body: body, retry: false) }
             throw GitHubError.notLoggedIn
         case 403 where http.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0", 429:
             let reset = http.value(forHTTPHeaderField: "x-ratelimit-reset").flatMap(TimeInterval.init)
@@ -95,13 +136,13 @@ actor GitHub {
         }
     }
 
-    private func currentToken() async throws -> String {
-        if let token { return token }
+    func token(for account: String) async throws -> String {
+        if let token = tokens[account] { return token }
         guard let ghPath else { throw GitHubError.ghMissing }
-        let result = try await run(ghPath, ["auth", "token", "--hostname", "github.com"])
+        let result = try await run(ghPath, ["auth", "token", "--hostname", "github.com", "--user", account])
         let value = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard result.code == 0, !value.isEmpty else { throw GitHubError.notLoggedIn }
-        token = value
+        tokens[account] = value
         return value
     }
 }
