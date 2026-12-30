@@ -12,11 +12,17 @@ struct Check: Codable, Equatable, Identifiable {
 }
 
 struct ClaudeReview: Codable, Equatable {
+    enum Color: String, CaseIterable {
+        case green = "🟢", yellow = "🟡", orange = "🟠", red = "🔴"
+    }
+
     var verdict: String
     var url: URL?
     var outdated: Bool
 
-    var needsWork: Bool { !outdated && !verdict.contains("🟢") }
+    var color: Color? { Color.allCases.first { verdict.contains($0.rawValue) } }
+    var colorName: String { color.map { "\($0)" } ?? verdict }
+    var needsWork: Bool { !outdated && color != .green }
 }
 
 struct PullRequest: Codable, Equatable, Identifiable {
@@ -118,11 +124,11 @@ func status(of pr: PullRequest, in all: [PullRequest]) -> Status {
     }
     if let claude = pr.claude {
         if claude.needsWork {
-            problems.append(Reason(id: "claude", kind: .problem, text: "Claude review: \(claude.verdict)", url: claude.url))
+            problems.append(Reason(id: "claude", kind: .problem, text: "Claude review: \(claude.colorName)", url: claude.url))
         } else if claude.outdated {
-            notes.append(Reason(id: "claude", kind: .info, text: "Claude review is older than the latest commit", url: claude.url))
+            notes.append(Reason(id: "claude", kind: .info, text: "Claude review: \(claude.colorName), from before the latest commit", url: claude.url))
         } else {
-            notes.append(Reason(id: "claude", kind: .good, text: "Claude review passed", url: claude.url))
+            notes.append(Reason(id: "claude", kind: .good, text: "Claude review: green", url: claude.url))
         }
     }
 
@@ -198,7 +204,7 @@ func changes(from old: PullRequest?, to new: PullRequest, oldAll: [PullRequest],
         add("changes", "Changes requested")
     }
     if let claude = new.claude, claude.needsWork, old?.claude != claude {
-        add("claude", "Claude review: \(claude.verdict)", url: claude.url)
+        add("claude", "Claude review: \(claude.colorName)", url: claude.url)
     }
     let isReady = status(of: new, in: newAll).category == .ready
     let wasReady = old.map { status(of: $0, in: oldAll).category == .ready } ?? false

@@ -35,6 +35,14 @@ expect(red.failures.map(\.name) == ["api"], "the gate job is hidden behind the r
 expect(make(checks: [check(2, "CI result", .failed)]).failures.count == 1, "a gate job failing alone still shows")
 expect(stack(containing: top, in: [top, bottom]).map(\.number) == [1, 2], "stack runs from the bottom up")
 
+func claudeText(_ verdict: String, outdated: Bool = false) -> String? {
+    let pr = make(claude: ClaudeReview(verdict: verdict, outdated: outdated))
+    return status(of: pr, in: [pr]).reasons.first { $0.id == "claude" }?.text
+}
+expect(["🟢", "🟡 Minor issues", "🟠", "🔴"].map { claudeText($0) }
+    == ["green", "yellow", "orange", "red"].map { "Claude review: \($0)" }, "the Claude review names its color")
+expect(claudeText("🟡", outdated: true) == "Claude review: yellow, from before the latest commit", "an older review keeps its color")
+
 expect(alerts(running, red) == ["api failed"], "a new failure alerts")
 expect(alerts(red, red).isEmpty, "an unchanged failure stays quiet")
 expect(alerts(red, make(checks: [check(9, "api", .failed)])) == ["api failed"], "a rerun that fails again alerts")
