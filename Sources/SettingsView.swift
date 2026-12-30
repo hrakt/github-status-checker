@@ -14,6 +14,14 @@ struct SettingsView: View {
                 Toggle("Open at login", isOn: Binding(get: { opensAtLogin }, set: setOpensAtLogin))
                 if let loginError { Text(loginError).foregroundStyle(.red) }
             }
+            Section {
+                ForEach(store.accounts, id: \.self) { Text($0) }
+            } header: {
+                Text("GitHub accounts")
+            } footer: {
+                Text("To add an account, run gh auth login in Terminal. It shows up here within a minute.")
+                    .foregroundStyle(.secondary)
+            }
             Section("Repositories") {
                 if store.knownRepos.isEmpty { Text("None yet").foregroundStyle(.secondary) }
                 ForEach(store.knownRepos, id: \.self) { repo in
@@ -26,7 +34,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 420, height: 340)
+        .frame(width: 420, height: 460)
     }
 
     private func setOpensAtLogin(_ on: Bool) {

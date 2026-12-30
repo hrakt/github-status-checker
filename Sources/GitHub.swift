@@ -36,6 +36,7 @@ actor GitHub {
     private var details: [Int: [String]] = [:]
 
     struct Answer {
+        var accounts: [String] = []
         var pullRequests: [PullRequest] = []
         var complete = true
         var failures: [String: Error] = [:]
@@ -44,6 +45,7 @@ actor GitHub {
     func openPullRequests() async throws -> Answer {
         var answer = Answer()
         let accounts = try await accounts()
+        answer.accounts = accounts
         for account in accounts {
             do {
                 let (found, complete) = try await openPullRequests(of: account)

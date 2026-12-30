@@ -9,6 +9,8 @@ final class Store {
     private(set) var lastUpdated: Date?
     private(set) var errorMessage: String?
     private(set) var isRefreshing = false
+    private(set) var accounts: [String] = []
+    var selectedID: String?
 
     var hiddenRepos: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "hiddenRepos") ?? []) {
         didSet {
@@ -33,6 +35,23 @@ final class Store {
     var visible: [PullRequest] { pullRequests.filter { !hiddenRepos.contains($0.repo) } }
     var knownRepos: [String] { Set(pullRequests.map(\.repo)).union(hiddenRepos).sorted() }
     var needsYouCount: Int { visible.filter { status(of: $0, in: pullRequests).category == .needsYou }.count }
+
+    var hasSeveralOwners: Bool { Set(visible.compactMap { $0.repo.split(separator: "/").first }).count > 1 }
+    var groups: [RepoGroup] { grouped(visible, in: pullRequests) }
+    var ordered: [PullRequest] { groups.flatMap { $0.stacks.flatMap { $0 } } }
+    var selected: PullRequest? {
+        ordered.first { $0.id == selectedID } ?? pullRequests(in: .needsYou).first ?? ordered.first
+    }
+
+    func nextStep(for pr: PullRequest) -> String {
+        describeNextStep(for: pr, in: pullRequests, details: details)
+    }
+
+    func moveSelection(by offset: Int) {
+        let items = ordered
+        guard let index = items.firstIndex(where: { $0.id == selected?.id }), items.indices.contains(index + offset) else { return }
+        selectedID = items[index + offset].id
+    }
 
     func pullRequests(in category: Category) -> [PullRequest] {
         visible
@@ -84,9 +103,13 @@ final class Store {
             retryAfter = nil
             errorMessage = answer.failures.sorted { $0.key < $1.key }.first.map { "\($0.key): \($0.value.localizedDescription)" }
             lastUpdated = Date()
+            accounts = answer.accounts
             pullRequests = answer.pullRequests + pullRequests.filter { answer.failures[$0.account ?? ""] != nil }
             trialMerges = trialMerges.filter { key, _ in answer.pullRequests.contains { key.hasPrefix(trialPrefix($0)) } }
             updateBadge()
+            for pr in visible where pr.conflict == .conflicting && trialMerge(pr, into: pr.base) == nil {
+                runTrialMerge(pr, into: pr.base)
+            }
             await loadDetails()
             announce(answer.pullRequests, complete: answer.complete)
         } catch {

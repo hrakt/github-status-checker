@@ -4,152 +4,146 @@ struct PRListView: View {
     @Environment(Store.self) private var store
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let message = store.errorMessage {
-                Label(message, systemImage: "wifi.exclamationmark")
-                    .font(.callout)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(.orange.opacity(0.15))
-            }
-            if store.visible.isEmpty {
-                emptyState
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(Category.allCases) { category in
-                            let items = store.pullRequests(in: category)
-                            if !items.isEmpty { section(category, items) }
-                        }
-                    }
-                    .padding(14)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(store.groups) { group in
+                    Text(store.hasSeveralOwners ? group.id : group.id.split(separator: "/").last.map(String.init) ?? group.id)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .help(group.id)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 14)
+                        .padding(.bottom, 4)
+                    ForEach(group.stacks, id: \.first?.id) { StackView(stack: $0) }
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
         }
+        .focusable()
+        .focusEffectDisabled()
+        .onMoveCommand { direction in
+            if direction == .up { store.moveSelection(by: -1) }
+            if direction == .down { store.moveSelection(by: 1) }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
     }
 
-    @ViewBuilder private var emptyState: some View {
-        Group {
-            if store.lastUpdated == nil && store.errorMessage == nil {
-                ProgressView("Checking GitHub")
-            } else if store.lastUpdated != nil {
-                ContentUnavailableView("No open pull requests", systemImage: "checkmark.circle")
-            } else {
-                ContentUnavailableView("Could not load pull requests", systemImage: "exclamationmark.triangle")
+    private var footer: some View {
+        VStack(spacing: 0) {
+            if let message = store.errorMessage { ErrorBanner(message: message) }
+            Divider()
+            HStack {
+                if let date = store.lastUpdated {
+                    Text("Updated \(date.formatted(date: .omitted, time: .shortened))")
+                }
+                Spacer()
+                Button("Refresh", systemImage: "arrow.clockwise") { store.restartLoop() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .disabled(store.isRefreshing)
+                    .help("Refresh")
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 9)
+        }
+        .background(.bar)
+    }
+}
+
+struct StackView: View {
+    @Environment(Store.self) private var store
+    let stack: [PullRequest]
+
+    private var showsLine: Bool { stack.count > 1 || stack.last?.isStacked == true }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(stack.enumerated()), id: \.element.id) { index, pr in
+                PRRow(pr: pr, isSelected: store.selected?.id == pr.id,
+                      line: showsLine ? (index == 0 ? .below : .through) : .none) { store.selectedID = pr.id }
+            }
+            if showsLine, let base = stack.last?.base {
+                HStack(spacing: 9) {
+                    RoundedRectangle(cornerRadius: 3).strokeBorder(.secondary, lineWidth: 2).frame(width: 13, height: 13)
+                    Text(base).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(alignment: .topLeading) { StackLine().frame(height: 7).padding(.leading, 15.5) }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, showsLine ? 6 : 0)
+    }
+}
+
+private struct StackLine: View {
+    var body: some View { Rectangle().fill(.tertiary).frame(width: 2) }
+}
+
+struct PRRow: View {
+    enum Line { case none, below, through }
+
+    @Environment(Store.self) private var store
+    let pr: PullRequest
+    let isSelected: Bool
+    var line = Line.none
+    let action: () -> Void
+
+    var body: some View {
+        let category = status(of: pr, in: store.pullRequests).category
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: category.symbol)
+                    .foregroundStyle(category.color)
+                    .frame(width: 13)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(pr.shortTitle).fontWeight(.semibold).lineLimit(2).multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Text(verbatim: "#\(pr.number)").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    Text(store.nextStep(for: pr))
+                        .foregroundStyle(category == .waiting ? AnyShapeStyle(.secondary) : AnyShapeStyle(category.color))
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(alignment: .topLeading) { lineSegments }
+            .background(isSelected ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(pr.shortTitle), number \(pr.number), \(store.nextStep(for: pr))")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func section(_ category: Category, _ items: [PullRequest]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: category.symbol).foregroundStyle(category.color)
-                Text(category.rawValue).font(.headline)
-                Text("\(items.count)").foregroundStyle(.secondary)
+    @ViewBuilder private var lineSegments: some View {
+        if line != .none {
+            VStack(spacing: 18) {
+                StackLine().frame(height: 7).opacity(line == .through ? 1 : 0)
+                StackLine()
             }
-            ForEach(items) { PRRow(pr: $0, category: category) }
+            .padding(.leading, 15.5)
         }
     }
 }
 
-struct PRRow: View {
-    @Environment(Store.self) private var store
-    @Environment(\.openURL) private var openURL
-    let pr: PullRequest
-    let category: Category
+struct ErrorBanner: View {
+    let message: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Rectangle().fill(category.color).frame(width: 3)
-            VStack(alignment: .leading, spacing: 8) {
-                Button { openURL(pr.url) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(pr.title).fontWeight(.medium).multilineTextAlignment(.leading)
-                        Text(verbatim: "\(pr.repo) #\(pr.number)").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Open on GitHub")
-
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(status(of: pr, in: store.pullRequests).reasons) { reasonRow($0) }
-                }
-                stackRow
-                trialMergeRow
-            }
+        Label(message, systemImage: "wifi.exclamationmark")
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
-        }
-        .background(.quaternary.opacity(0.5))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-    }
-
-    private func reasonRow(_ reason: Reason) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Button { if let url = reason.url { openURL(url) } } label: {
-                Label(reason.text, systemImage: reason.kind.symbol)
-                    .foregroundStyle(reason.kind.color)
-                    .font(.callout)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(reason.url == nil)
-            if let check = reason.check, let lines = store.details[check.id], !lines.isEmpty {
-                Text(lines.prefix(4).joined(separator: "\n"))
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(6)
-                    .textSelection(.enabled)
-                    .padding(.leading, 22)
-            }
-        }
-    }
-
-    @ViewBuilder private var stackRow: some View {
-        let chain = stack(containing: pr, in: store.pullRequests)
-        if chain.count > 1 {
-            HStack(spacing: 4) {
-                Image(systemName: "square.stack.3d.up")
-                ForEach(Array(chain.enumerated()), id: \.element.id) { index, item in
-                    if index > 0 { Image(systemName: "arrow.right").imageScale(.small) }
-                    Text(verbatim: "#\(item.number)").fontWeight(item.id == pr.id ? .bold : .regular)
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .help("Merge from left to right")
-        }
-    }
-
-    @ViewBuilder private var trialMergeRow: some View {
-        if pr.conflict == .conflicting { trialMerge(into: pr.base, prompt: "Show conflicting files") }
-        if pr.isStacked { trialMerge(into: pr.defaultBranch, prompt: "Check for conflicts with \(pr.defaultBranch)") }
-    }
-
-    @ViewBuilder private func trialMerge(into base: String, prompt: String) -> some View {
-        switch store.trialMerge(pr, into: base) {
-        case nil:
-            Button(prompt) { store.runTrialMerge(pr, into: base) }.controlSize(.small)
-        case .checking:
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text("Trying the merge with \(base)").font(.caption)
-            }
-        case .clean:
-            Label("Merges cleanly with \(base)", systemImage: "checkmark").font(.caption).foregroundStyle(.green)
-        case .conflicts(let files):
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Conflicts with \(base) in \(files.count) \(files.count == 1 ? "file" : "files")").font(.caption).foregroundStyle(.red)
-                Text(files.joined(separator: "\n")).font(.caption.monospaced()).textSelection(.enabled)
-            }
-        case .failed(let message):
-            HStack {
-                Text(message).font(.caption).foregroundStyle(.red)
-                Button("Try again") { store.runTrialMerge(pr, into: base) }.controlSize(.small)
-            }
-        }
+            .background(.orange.opacity(0.18))
     }
 }
 
@@ -159,7 +153,7 @@ extension Category {
         case .needsYou: "exclamationmark.circle.fill"
         case .ready: "checkmark.circle.fill"
         case .running: "clock.fill"
-        case .waiting: "hourglass"
+        case .waiting: "circle.fill"
         }
     }
     var color: Color {
@@ -168,23 +162,6 @@ extension Category {
         case .ready: .green
         case .running: .blue
         case .waiting: .gray
-        }
-    }
-}
-
-extension Reason.Kind {
-    var symbol: String {
-        switch self {
-        case .problem: "xmark.circle.fill"
-        case .good: "checkmark.circle"
-        case .info: "circle"
-        }
-    }
-    var color: Color {
-        switch self {
-        case .problem: .red
-        case .good: .green
-        case .info: .secondary
         }
     }
 }
