@@ -28,8 +28,16 @@ struct PRDetailView: View {
                     Divider()
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(notes) { note in
-                            Label(note.text, systemImage: note.kind == .good ? "checkmark" : "minus")
-                                .foregroundStyle(.secondary)
+                            Label {
+                                Text(note.text)
+                            } icon: {
+                                if note.id == "claude" {
+                                    claudeDot
+                                } else {
+                                    Image(systemName: note.kind == .good ? "checkmark" : "minus")
+                                }
+                            }
+                            .foregroundStyle(.secondary)
                         }
                         if pr.isStacked {
                             TrialMergeView(pr: pr, base: pr.defaultBranch, showsTitle: true)
@@ -44,6 +52,10 @@ struct PRDetailView: View {
         }
     }
 
+    private var claudeDot: some View {
+        Image(systemName: "circle.fill").foregroundStyle(pr.claude?.color?.tint ?? .secondary)
+    }
+
     private func problem(_ reason: Reason) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Divider()
@@ -52,7 +64,11 @@ struct PRDetailView: View {
                     Label {
                         Text(reason.text)
                     } icon: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.white, .red)
+                        if reason.id == "claude" {
+                            claudeDot
+                        } else {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.white, .red)
+                        }
                     }
                     .font(.headline)
                     Spacer()
@@ -69,6 +85,17 @@ struct PRDetailView: View {
                 }
             }
             .padding(.vertical, 14)
+        }
+    }
+}
+
+extension ClaudeReview.Color {
+    var tint: SwiftUI.Color {
+        switch self {
+        case .green: .green
+        case .yellow: .yellow
+        case .orange: .orange
+        case .red: .red
         }
     }
 }
